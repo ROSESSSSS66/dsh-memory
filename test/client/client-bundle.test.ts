@@ -66,7 +66,7 @@ interface MockHostContext {
 
 let bundleCode = '';
 
-function loadBundleInVm(): {
+function loadBundleInVm(transport?: { fetch: typeof fetch }): {
   registration: ModuleLoaderRegistration;
   exports: ClientPluginExports;
 } {
@@ -76,6 +76,7 @@ function loadBundleInVm(): {
   });
 
   const sandbox = {
+    __DSH_TRANSPORT__: transport,
     window: {
       __ModuleLoader__: { load },
       location: { search: '' },
@@ -122,6 +123,29 @@ beforeAll(() => {
 });
 
 describe('dist/client.js bundle', () => {
+  it('uses DSH locale snapshots and lets the host transport resolve and authorize the route', async () => {
+    const send = vi.fn().mockResolvedValue(new Response('ok'));
+    const { exports } = loadBundleInVm({ fetch: send });
+    const panels = new Map<string, RegisteredSlot['render']>();
+    exports.apply({
+      get(key) {
+        if (key === 'locale') return { getSnapshot: () => ({ active: 'zh-CN' }) };
+        if (key === 'connection') return { baseURL: 'http://localhost:1234', token: 'mock' };
+        return undefined;
+      },
+      slots: {
+        inject: (_, cb) => cb(),
+        register: (meta, render) => panels.set(String(meta.name), render),
+      },
+    });
+    const main = panels.get('main')!();
+    expect(reactDomServer.renderToStaticMarkup(main)).toContain('长期记忆');
+    const { fetchApi } = main.props as { fetchApi: typeof fetch };
+    const init = { signal: new AbortController().signal, headers: { 'If-None-Match': 'rev1' } };
+    await fetchApi('/api/dsh-memory/studio-snapshot?limit=1', init);
+    expect(send).toHaveBeenCalledWith('api/dsh-memory/studio-snapshot?limit=1', init);
+  });
+
   it("contains 'use strict' inside the ModuleLoader factory", () => {
     expect(bundleCode.length).toBeGreaterThan(1000);
     expect(bundleCode).toMatch(

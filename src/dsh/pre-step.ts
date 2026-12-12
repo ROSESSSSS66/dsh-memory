@@ -20,7 +20,10 @@ export interface PreStepContext {
   flushIngest?: () => Promise<unknown>;
 }
 
-type CreateUserMessageFn = (content: any, options?: Record<string, any>) => any;
+type CreateUserMessageFn = (input: {
+  content: readonly { type: 'text'; text: string }[];
+  source: Record<string, unknown>;
+}) => { id?: string };
 
 const DSH_LLM_MODULE = '@deepseek-ai/dsh-llm';
 let cachedCreateUserMessage: CreateUserMessageFn | null | undefined;
@@ -45,24 +48,6 @@ async function resolveCreateUserMessage(): Promise<CreateUserMessageFn | null> {
   return resolvingCreateUserMessage;
 }
 
-function deepFreezeMessage(msg: any): any {
-  if (!msg || typeof msg !== 'object') return msg;
-  if (Array.isArray(msg.content)) {
-    for (const part of msg.content) {
-      if (part && typeof part === 'object' && !Object.isFrozen(part)) {
-        Object.freeze(part);
-      }
-    }
-    if (!Object.isFrozen(msg.content)) {
-      Object.freeze(msg.content);
-    }
-  }
-  if (msg.source && typeof msg.source === 'object' && !Object.isFrozen(msg.source)) {
-    Object.freeze(msg.source);
-  }
-  return Object.isFrozen(msg) ? msg : Object.freeze(msg);
-}
-
 async function buildMemoryUserMessage(
   block: string,
   frozenSource: Record<string, any>
@@ -72,16 +57,14 @@ async function buildMemoryUserMessage(
 
   if (createUserMessage) {
     try {
-      const created = createUserMessage(frozenContent, { source: frozenSource });
-      if (created && typeof created === 'object') {
-        const normalized = {
-          ...created,
-          id: typeof created.id === 'string' && created.id ? created.id : crypto.randomUUID(),
+      const created = createUserMessage({ content: frozenContent, source: frozenSource });
+      if (typeof created?.id === 'string' && created.id) {
+        return Object.freeze({
+          id: created.id,
           role: 'user' as const,
-          content: Array.isArray(created.content) ? created.content : frozenContent,
+          content: frozenContent,
           source: frozenSource,
-        };
-        return deepFreezeMessage(normalized);
+        });
       }
     } catch {
       // Fall back cleanly if host helper signature differs

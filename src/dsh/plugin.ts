@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveDshHome } from '../../scripts/dsh-home.mjs';
 import { DEFAULTS, loadConfigFromDb, type PluginConfig, validateConfig } from '../config.js';
 import { autoBootstrapMemory } from '../core/bootstrap.js';
 import { openDb } from '../core/db.js';
@@ -139,7 +139,7 @@ export async function apply(
         } catch {}
         unlistenPreStep = undefined;
         try {
-          visibility?.dispose();
+          await visibility?.dispose();
         } catch {}
         visibility = undefined;
         try {
@@ -191,7 +191,7 @@ export async function apply(
     }
 
     // 1. 打开数据库（支持配置 dbPath，默认 ~/.dsh/storages/dsh-memory/memory.db）
-    const defaultDataDir = path.join(os.homedir(), '.dsh', 'storages', 'dsh-memory');
+    const defaultDataDir = path.join(resolveDshHome(), 'storages', 'dsh-memory');
     const dataDir = initialCfg.dataDir || defaultDataDir;
     const dbPath = initialCfg.dbPath || path.join(dataDir, 'memory.db');
     try {
@@ -384,7 +384,7 @@ export async function apply(
     const registeredVisibility = await registerMemoryVisibility(ctx);
     if (disposed) {
       try {
-        registeredVisibility.dispose();
+        await registeredVisibility.dispose();
       } catch {}
       await cleanup();
       return;

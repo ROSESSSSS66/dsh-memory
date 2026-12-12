@@ -135,7 +135,7 @@ export const memoryVisibilityProjection = {
 
 export interface MemoryVisibilityReader {
   getVisibleRefs(session: any): Set<string> | null;
-  dispose(): void;
+  dispose(): void | Promise<void>;
 }
 
 /** Support both the stateOf API and the earlier snapshot API with O(1) WeakMap caching. */
@@ -181,8 +181,8 @@ export async function registerMemoryVisibility(ctx: any): Promise<MemoryVisibili
         }
       },
       dispose() {
-        if (typeof registration === 'function') registration();
-        else registration?.dispose?.();
+        if (typeof registration === 'function') return registration();
+        return registration?.dispose?.();
       },
     };
   } catch (err: any) {

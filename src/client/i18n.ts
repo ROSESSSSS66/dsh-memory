@@ -700,7 +700,17 @@ function extractLocaleString(raw: unknown): string {
   if (typeof raw === 'string') return raw.trim();
   if (typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
-    for (const key of ['current', 'locale', 'lang', 'language', 'value']) {
+    if (typeof obj.getSnapshot === 'function') {
+      try {
+        const snapshot = obj.getSnapshot();
+        if (typeof snapshot?.active === 'string' && snapshot.active.trim()) {
+          return snapshot.active.trim();
+        }
+      } catch {
+        // A detached host service can lose its snapshot during hot reload.
+      }
+    }
+    for (const key of ['active', 'current', 'locale', 'lang', 'language', 'value']) {
       if (typeof obj[key] === 'string' && obj[key].trim()) {
         return obj[key].trim();
       }
