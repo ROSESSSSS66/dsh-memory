@@ -380,13 +380,17 @@ function upsertIntoPartition(
 interface PartitionLoadRow {
   id: string;
   type: string;
-  summary: string | null;
-  content: string | null;
-  slot_key: string | null;
+  fallback_text: string | null;
   embedding: Uint8Array | ArrayBufferView | null;
   rowid_: number;
   updated_at: number;
 }
+
+// Mirror decodeEmbeddingBlob's shape check so SQLite only copies text into JS for fallback rows.
+const PARTITION_COLUMNS = `id, type, embedding, rowid_, updated_at,
+  CASE WHEN typeof(embedding) != 'blob' OR length(embedding) = 0 OR length(embedding) % 4 != 0
+       THEN summary || char(10) || content || char(10) || COALESCE(slot_key, '')
+  END AS fallback_text`;
 
 function loadPartition(
   db: Db,
@@ -406,7 +410,7 @@ function loadPartition(
   let rows: PartitionLoadRow[];
   if (scopeKind === 'shared') {
     rows = db.all<PartitionLoadRow>(
-      `SELECT id, type, summary, content, slot_key, embedding, rowid_, updated_at
+      `SELECT ${PARTITION_COLUMNS}
        FROM memories
        WHERE scope IN ('user', 'global')
          AND workspace_id IS NULL
@@ -414,7 +418,7 @@ function loadPartition(
     );
   } else if (scopeKind === 'workspace') {
     rows = db.all<PartitionLoadRow>(
-      `SELECT id, type, summary, content, slot_key, embedding, rowid_, updated_at
+      `SELECT ${PARTITION_COLUMNS}
        FROM memories
        WHERE scope = 'workspace'
          AND workspace_id = ?
@@ -423,7 +427,7 @@ function loadPartition(
     );
   } else {
     rows = db.all<PartitionLoadRow>(
-      `SELECT id, type, summary, content, slot_key, embedding, rowid_, updated_at
+      `SELECT ${PARTITION_COLUMNS}
        FROM memories
        WHERE scope = 'session'
          AND workspace_id = ?
@@ -470,8 +474,7 @@ function loadPartition(
 
     let vec = decodeEmbeddingBlob(row.embedding);
     if (!vec) {
-      const text =
-        `${row.summary || ''}\n${row.content || ''}${row.slot_key ? `\n${row.slot_key}` : ''}`.trim();
+      const text = row.fallback_text?.trim();
       if (!text) continue;
       vec = computeLocalEmbedding(text, DEFAULT_LOCAL_VECTOR_DIM);
     }

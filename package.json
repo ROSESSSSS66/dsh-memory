@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "icon": "assets/icon.svg",
   "description": "Zero-dependency local-first long-term memory plugin for DeepSeek Desktop (DSH): full in-memory vector matrix + SQLite FTS5 hybrid recall (10k p95 < 10ms), Hindsight & OpenViking insights, 4 lean model tools, optional OpenAI-compatible embeddings, and autonomous background self-evolution.",
   "keywords": [
@@ -42,6 +42,7 @@
     "dist/client.js",
     "src/core/migrations",
     "scripts/postinstall.mjs",
+    "scripts/dsh-home.mjs",
     "locale",
     "assets/icon.svg",
     "assets/icon.png",

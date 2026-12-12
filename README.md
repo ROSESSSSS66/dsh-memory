@@ -1,7 +1,7 @@
 # 🧠 DSH Self-Evolving Memory System (`dsh-memory`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v0.11.1_Tool_Schema_Hotfix-indigo?style=flat-square" alt="v0.11.1" />
+  <img src="https://img.shields.io/badge/Version-v0.12.0-indigo?style=flat-square" alt="v0.12.0" />
   <img src="https://img.shields.io/badge/Node.js-24%2B-brightgreen?logo=node.js&style=flat-square" alt="Node.js 24+" />
   <img src="https://img.shields.io/badge/TypeScript-5.x_Strict-blue?logo=typescript&style=flat-square" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Storage-node%3Asqlite_%2B_FTS5-orange?logo=sqlite&style=flat-square" alt="SQLite FTS5" />
@@ -82,6 +82,13 @@
 | **Hindsight** (`vectorize-io/hindsight`, 2026) | **四层认知网络 (`World`/`Experience`/`Observation`/`Opinion`)、实体二部图桥接遍历与 `Reflect` 心智模型归纳** | `hindsight.ts` + `channels.ts` + `fuse.ts`：划分四层认知记忆网络并与查询意图对齐；在 `expandGraphNeighbors` 中引入 `seed -> @entity -> neighbor` 低扇出实体二部图桥接遍历；`runHindsightReflect` 基于多会话证据密度与认知倾向 (`Disposition`) 动态校准置信度并自动合成心智模型 (`hindsight.model.*`) |
 | **OpenViking** (`volcengine/OpenViking`, 2026) | **`viking://` 虚拟上下文文件系统与 L0 / L1 / L2 三层渐进式上下文装箱加载** | `viking.ts` + `governor.ts` + `render.ts`：将记忆确定性映射至 `viking://{agent,user,workspace}/...` 语义目录树；在 `governor.ts` 中实现 **L2 (`content`) → L1 (`overview`) → L0 (`summary`)** 三级渐进式 Token 预算降级装箱；支持目录递归检索 (`tree` / `ls`) 与 `.abstract.md` / `.overview.md` 三层目录树无损导入导出 |
 
+### v0.12.0：DSH 0.3 适配与本地向量优化
+
+- 适配 `@deepseek-ai/dsh@0.3.0-rc.1` 的消息工厂、面板请求通道、语言快照及异步卸载，保留 `0.2.2-rc.5` 的接入方式。运行 DSH 0.3.0-rc.1 需 Node.js `^24.22.3 || >=26.13.1`。
+- 默认使用 `DSH_HOME` 下的记忆库和会话，未设置时仍为 `~/.dsh`。已配置的 `dbPath`、`dataDir` 优先。以前使用自定义 `DSH_HOME`、但希望沿用旧库的用户，可把 `dbPath` 指向原记忆库的绝对路径。
+- 支持 JSONL 和可选的 `sessions/.segments/sessions.sqlite` 只读回填。已初始化的库可先执行 `/memory backfill --dry-run`，再执行 `/memory backfill`。分叉会话只导入新增事件；冷归档请先在 DSH 中重新打开，再回填。
+- 本地嵌入减少字符串分配，向量矩阵加载时仅在需要回退计算的行读取正文。沿用原向量格式，无需重建索引。
+
 ### 🩹 v0.11.1 热修：模型工具参数回归标准 JSON Schema
 
 - **根因**：`ctx.tools.register()` 将 `parameters` **原样**作为 JSON Schema 透传给模型，而 `v0.11.0` 源码中 4 个模型工具仍沿用 DSH DSL 写法（扁平属性表 + `required: true`、`minimum` / `maximum` / `minLength` / `maxLength`）。`@deepseek-ai/dsh-tools` 只接受严格的 JSON Schema 子集，源码与发布产物因此发生漂移，从源码重建可能触发工具注册校验失败或参数 Schema 失真。
@@ -119,7 +126,7 @@
 
 `dsh-memory` 并非单一的向量检索插件，而是将业界前沿 Agent 记忆范式深度融合于纯本地双环引擎之中：
 
-| 对比维度 | 传统向量 RAG 插件 | 纯文档记忆 (Cline Memory Bank) | 云端托管记忆 (Mem0 / Zep) | **🧠 `dsh-memory` (v0.11.1)** |
+| 对比维度 | 传统向量 RAG 插件 | 纯文档记忆 (Cline Memory Bank) | 云端托管记忆 (Mem0 / Zep) | **🧠 `dsh-memory` (v0.12.0)** |
 |---|---|---|---|---|
 | **安装后冷启动** | ❌ 空白库，需手动逐条喂入 | ❌ 需手动编写多份 Markdown | ❌ 空白库，需业务侧自行灌库 | **✅ 零运行时依赖，免 `allowBuilds`，首次启动自动扫描工程并初始化记忆** |
 | **在线检索延迟** | `100 ~ 600ms` (依赖远程 Embedding) | `< 5ms` (全量读取本地文件) | `150 ~ 800ms` (网络往返 API) | **Eval 夹具 `1.9 ms` p95 · 10k 全量 `7.0 ms` p95 · 50k `27.95 ms` p95（纯本地）** |
@@ -203,7 +210,7 @@ flowchart TD
 
 ```text
 dsh-memory/
-├─ package.json                # 插件包元数据、零运行时依赖清单、导出入口与脚本 (v0.11.1)
+├─ package.json                # 插件包元数据、零运行时依赖清单、导出入口与脚本 (v0.12.0)
 ├─ tsconfig.json               # 严格 ESM TypeScript 编译配置
 ├─ tsup.config.ts              # 服务端单文件 ESM 打包与评测 CLI 构建配置
 ├─ vitest.config.ts            # Vitest 测试与 V8 覆盖率配置
@@ -283,9 +290,11 @@ dsh-memory/
 
 ```bash
 dsh plugin --profile web add "https://github.com/ROSESSSSS66/dsh-memory/releases/latest/download/dsh-memory.tgz"
-# 或指定版本包 / npm 直接安装：
-# npm i https://github.com/ROSESSSSS66/dsh-memory/releases/download/v0.11.1/dsh-memory-0.11.1.tgz
+# 或在项目目录安装本地构建包（PowerShell）：
+# dsh plugin --profile web add -w "$PWD/dsh-memory-0.12.0.tgz"
 ```
+
+若 pnpm 提示 `ERR_PNPM_ADDING_TO_ROOT`，在 `dsh plugin --profile web add` 后加 `-w`，将插件安装到该 DSH 配置的工作区根目录。安装本地包时请使用绝对路径，因为 DSH 会切换到配置目录运行 pnpm。
 
 **方式 B：克隆源码并构建**
 

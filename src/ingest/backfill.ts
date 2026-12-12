@@ -1,15 +1,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import * as fzstd from 'fzstd';
+import { resolveDshHome } from '../../scripts/dsh-home.mjs';
 import { DEFAULTS, type PluginConfig } from '../config.js';
 import { isWorkspaceExcluded, redactSecrets } from '../core/privacy.js';
 import { normalizeWorkspacePath, rememberWorkspacePath, workspaceId } from '../core/scope.js';
-import { IGNORED_EVENT_TYPES, isIgnoredUserMessageSource } from '../dsh/session-listener.js';
+import {
+  IGNORED_EVENT_TYPES,
+  isIgnoredUserMessageSource,
+  SELF_MEMORY_TOOL_NAMES,
+} from '../dsh/session-listener.js';
 import type { Db, RawEvent } from '../types.js';
 import { runRules } from './rules.js';
+import { type SessionSource, sqliteSessions } from './sqlite-sessions.js';
 
 export const ZSTD_MAGIC = 0xfd2fb528;
 const ZSTD_SKIPPABLE_MAGIC_MIN = 0x184d2a50;
@@ -344,6 +349,8 @@ function readProjCacheJsonFile(
     if (
       !identity ||
       identity.formatVersion !== 4 ||
+      // Fork outlines include parent turns but have no reliable inherited-event boundary.
+      identity.isSeeded === true ||
       typeof identity.cwd !== 'string' ||
       !identity.cwd
     ) {
@@ -721,9 +728,11 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
 
   // 收集待处理文件列表（真实会话日志优先于 projcache 兜底 JSON）
   let targetFiles: string[] = [];
+  let sqliteRoot: string | undefined;
   if (options.filePaths && options.filePaths.length > 0) {
     targetFiles = options.filePaths;
   } else if (options.sessionsDir) {
+    sqliteRoot = options.sessionsDir;
     if (fs.existsSync(options.sessionsDir)) {
       const found = findSessionFiles(options.sessionsDir, true);
       const primary = found.filter((f) => !JSON_FILE_RE.test(f));
@@ -731,8 +740,9 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
       targetFiles = [...primary, ...fallbackJson];
     }
   } else {
-    const dshHome = path.join(os.homedir(), '.dsh');
+    const dshHome = resolveDshHome();
     const sessionsRoot = path.join(dshHome, 'sessions');
+    sqliteRoot = sessionsRoot;
     if (fs.existsSync(sessionsRoot)) {
       targetFiles.push(...findSessionFiles(sessionsRoot, false));
     }
@@ -747,41 +757,47 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
     }
   }
 
-  if (targetFiles.length === 0) {
-    return stats;
-  }
-
   const checkpoints: CheckpointMap = !dryRun ? loadBackfillCheckpoints(db) : {};
   const seenSessionIds = new Set<string>();
 
-  for (const file of targetFiles) {
-    // 校验文件为常规文件（拒绝符号链接与目录）
-    let fileStat: fs.Stats;
-    try {
-      fileStat = fs.lstatSync(file);
-    } catch {
-      stats.skippedFiles++;
-      continue;
+  function* sources(): Generator<SessionSource> {
+    if (sqliteRoot) {
+      yield* sqliteSessions(sqliteRoot, cfg.excludeWorkspaces, MAX_DECOMPRESSED_FILE_BYTES);
     }
-    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
-      stats.skippedFiles++;
-      continue;
+    for (const file of targetFiles) {
+      let stat: fs.Stats | undefined;
+      try {
+        stat = fs.lstatSync(file);
+      } catch {
+        // A file may disappear or become inaccessible between discovery and import.
+      }
+      if (!stat?.isFile()) {
+        stats.skippedFiles++;
+        continue;
+      }
+      yield {
+        file,
+        key: canonicalFileKey(file),
+        checkpoint: { size: stat.size, mtimeMs: stat.mtimeMs },
+        read: () => readSessionFile(file, { excludeWorkspaces: cfg.excludeWorkspaces }),
+      };
     }
+  }
 
-    const fileKey = canonicalFileKey(file);
+  for (const { file, key: fileKey, checkpoint, read } of sources()) {
     // 增量检查点：未变化且已完成的会话文件直接跳过（dryRun 或 force=true 时不跳过）
     if (!dryRun && !force) {
       const cp = checkpoints[fileKey];
-      if (cp && cp.size === fileStat.size && cp.mtimeMs === fileStat.mtimeMs) {
+      if (cp && cp.size === checkpoint.size && cp.mtimeMs === checkpoint.mtimeMs) {
         stats.skippedFiles++;
         continue;
       }
     }
 
     // 单个文件读取或解码失败（或命中排除工作区）只跳过该文件，不中断整次回填
-    let parsed: ReturnType<typeof readSessionFile> = null;
+    let parsed: ReturnType<SessionSource['read']> = null;
     try {
-      parsed = readSessionFile(file, { excludeWorkspaces: cfg.excludeWorkspaces });
+      parsed = read();
     } catch {}
     if (!parsed) {
       stats.skippedFiles++;
@@ -834,13 +850,33 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
       text: string | null;
     }> = [];
 
+    let firstEvent = 0;
+    if ('isSeeded' in header && header.isSeeded === true) {
+      // DSH v4 JSONL marks the inherited prefix with the last inherited end-seed.
+      for (let i = rawLines.length - 1; i >= 0; i--) {
+        const line = rawLines[i];
+        if (typeof line !== 'string' || !line.includes('session/end-seed')) continue;
+        try {
+          const marker = JSON.parse(line);
+          if (marker.type === 'session/end-seed' && marker.data?.inherited === true) {
+            firstEvent = i + 1;
+            break;
+          }
+        } catch {}
+      }
+      if (!firstEvent) {
+        stats.skippedFiles++;
+        continue;
+      }
+    }
     const toolCallNames = new Map<string, string>();
-    for (const line of rawLines) {
+    for (let i = firstEvent; i < rawLines.length; i++) {
+      const line = rawLines[i];
       fileRawEvents++;
 
       let ev: any;
       try {
-        ev = JSON.parse(line);
+        ev = typeof line === 'string' ? JSON.parse(line) : line;
       } catch {
         fileFilteredEvents++;
         continue;
@@ -910,6 +946,10 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
         tool_name = ev.data?.name || null;
         const callId = extractToolCallId(ev.data);
         if (callId && tool_name) toolCallNames.set(callId, tool_name);
+        if (tool_name && SELF_MEMORY_TOOL_NAMES.has(tool_name)) {
+          fileFilteredEvents++;
+          continue;
+        }
         if (typeof ev.data?.arguments === 'string') {
           rawText = ev.data.arguments;
         } else if (ev.data?.arguments) {
@@ -922,6 +962,10 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
         origin_kind = 'tool';
         const resCallId = extractToolResultCallId(ev.data);
         tool_name = (resCallId ? toolCallNames.get(resCallId) : undefined) || ev.data?.name || null;
+        if (tool_name && SELF_MEMORY_TOOL_NAMES.has(tool_name)) {
+          fileFilteredEvents++;
+          continue;
+        }
         is_error =
           ev.data?.isError ||
           ev.data?.is_error ||
@@ -984,13 +1028,9 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
     try {
       let fileNewEvents = 0;
       let fileMemoriesCreated = 0;
-      const nextCheckpoint: FileCheckpoint = {
-        size: fileStat.size,
-        mtimeMs: fileStat.mtimeMs,
-      };
       const nextCheckpointsMap: CheckpointMap = {
         ...checkpoints,
-        [fileKey]: nextCheckpoint,
+        [fileKey]: checkpoint,
       };
 
       db.transaction(() => {
@@ -1054,7 +1094,7 @@ export function runBackfill(db: Db, options: BackfillOptions = {}): BackfillStat
       });
 
       // 事务提交成功后才更新内存检查点与统计数据
-      checkpoints[fileKey] = nextCheckpoint;
+      checkpoints[fileKey] = checkpoint;
       stats.rawEvents += fileRawEvents;
       stats.filteredEvents += fileFilteredEvents;
       stats.privacyRejected += filePrivacyRejected;

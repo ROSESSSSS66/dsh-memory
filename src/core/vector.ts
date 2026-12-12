@@ -27,9 +27,9 @@ export const DEFAULT_LOCAL_VECTOR_DIM = 128;
  * FNV-1a 32-bit hash for deterministic feature hashing.
  * 当字符码点 > 0xff（如 CJK/非拉丁 BMP 字符）时拆分为低/高字节分别混入，改善雪崩分布。
  */
-function fnv1a32(str: string, seed = 0x811c9dc5): number {
+function fnv1a32(str: string, seed = 0x811c9dc5, start = 0, end = str.length): number {
   let h = seed >>> 0;
-  for (let i = 0; i < str.length; i++) {
+  for (let i = start; i < end; i++) {
     const code = str.charCodeAt(i);
     if (code > 0xff) {
       h ^= code & 0xff;
@@ -45,6 +45,13 @@ function fnv1a32(str: string, seed = 0x811c9dc5): number {
 }
 
 const ASCII_ALPHA_REGEX = /^[a-z]+$/;
+const UNIGRAM = fnv1a32('u:');
+const BIGRAM = fnv1a32('b:');
+const TRIGRAM = fnv1a32('s3:');
+const QUADGRAM = fnv1a32('s4:');
+const ENTITY = fnv1a32('e:');
+const DIRECTORY = fnv1a32('dir:');
+const CJK_TRIGRAM = fnv1a32('c3:');
 
 /**
  * 纯本地零外部依赖的 128 维确定性特征哈希嵌入 (Signed Feature Hashing / Weinberger et al.)
@@ -65,23 +72,20 @@ export function computeLocalEmbedding(
     return vec;
   }
 
-  const addFeature = (feature: string, weight: number) => {
-    const h1 = fnv1a32(feature, 0x811c9dc5);
-    const h2 = fnv1a32(feature, 0x9e3779b9);
-    const idx = h1 % dim;
-    const sign = (h2 & 1) === 0 ? 1 : -1;
-    vec[idx] += sign * weight;
+  const addFeature = (hash: number, weight: number) => {
+    // 旧版符号哈希种子 0x9e3779b9 和默认种子均为奇数。FNV 每轮异或相同字节、乘奇数，最低位始终相同。
+    vec[hash % dim] += (hash & 1) === 0 ? weight : -weight;
   };
 
   // 1. 词元特征 (Unigrams) + 词干归一化 + FastText 风格英文字符 3-4 gram 子词特征
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
-    addFeature(`u:${tok}`, 1.0);
+    addFeature(fnv1a32(tok, UNIGRAM), 1.0);
 
     if (tok.length >= 5 && ASCII_ALPHA_REGEX.test(tok)) {
       const stem = stemToken(tok);
       if (stem !== tok && stem.length >= 3) {
-        addFeature(`u:${stem}`, 0.35);
+        addFeature(fnv1a32(stem, UNIGRAM), 0.35);
       }
 
       // FastText-style 3-4 char n-grams with boundary markers; L2 energy normalized (~0.35x relative to whole word)
@@ -93,27 +97,30 @@ export function computeLocalEmbedding(
       const subWeight = Math.min(0.35, 0.7 / Math.sqrt(Math.max(1, totalSubwords)));
 
       for (let j = 0; j < triCount; j++) {
-        addFeature(`s3:${padded.slice(j, j + 3)}`, subWeight);
+        addFeature(fnv1a32(padded, TRIGRAM, j, j + 3), subWeight);
       }
       for (let j = 0; j < quadCount; j++) {
-        addFeature(`s4:${padded.slice(j, j + 4)}`, subWeight);
+        addFeature(fnv1a32(padded, QUADGRAM, j, j + 4), subWeight);
       }
     }
 
     // 2. 局部词序特征 (Token Bigrams)
     if (i + 1 < tokens.length) {
-      addFeature(`b:${tok}_${tokens[i + 1]}`, 0.6);
+      const prefix = fnv1a32('_', fnv1a32(tok, BIGRAM));
+      addFeature(fnv1a32(tokens[i + 1], prefix), 0.6);
     }
   }
 
   // 3. 代码/路径/标识符实体增强权重 + 层级路径目录前缀特征 (Hierarchical Path Prefixes)
   for (const ent of entities) {
-    addFeature(`e:${ent}`, 2.0);
+    addFeature(fnv1a32(ent, ENTITY), 2.0);
     if (ent.includes('/')) {
       const normPath = ent.replace(/^\.?\//, '');
       const parts = normPath.split('/').filter(Boolean);
-      for (let d = 1; d < parts.length; d++) {
-        addFeature(`dir:${parts.slice(0, d).join('/')}`, 0.9);
+      let prefix = DIRECTORY;
+      for (let d = 0; d < parts.length - 1; d++) {
+        prefix = fnv1a32(parts[d], d === 0 ? prefix : fnv1a32('/', prefix));
+        addFeature(prefix, 0.9);
       }
     }
   }
@@ -122,11 +129,15 @@ export function computeLocalEmbedding(
   const cjkRuns = text.match(CJK_SEGMENT_REGEX);
   if (cjkRuns) {
     for (const run of cjkRuns) {
-      const chars = Array.from(run);
-      if (chars.length >= 3) {
-        for (let i = 0; i + 3 <= chars.length; i++) {
-          addFeature(`c3:${chars[i]}${chars[i + 1]}${chars[i + 2]}`, 0.35);
-        }
+      // 以 Unicode 码点推进窗口，保持扩展汉字的代理对完整。
+      let start = 0;
+      let end = 0;
+      let count = 0;
+      for (const ch of run) {
+        end += ch.length;
+        if (++count < 3) continue;
+        addFeature(fnv1a32(run, CJK_TRIGRAM, start, end), 0.35);
+        start += run.codePointAt(start)! > 0xffff ? 2 : 1;
       }
     }
   }

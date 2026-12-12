@@ -73,6 +73,7 @@ export function registerWebRoutes(
   const dispose = ctx.webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
+    auth: 'required',
     handler: async (req: IncomingMessage, res: ServerResponse, peer?: any) => {
       if (closed || controller.signal.aborted) {
         sendJson(res, 503, {

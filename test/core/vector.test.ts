@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import { openDb } from '../../src/core/db.js';
 import type { Db } from '../../src/types.js';
 import {
@@ -31,6 +32,14 @@ describe('Local Feature-Hashing Vector Engine (src/core/vector.ts)', () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  it('preserves v0.11.1 embedding bytes for existing indexes, including odd dimensions', () => {
+    const text = 'src/core/embedding-client.ts convertUserIDs connections 検索設計 𠀀字𠀁配置 테스트';
+    const digest = (dim: number) =>
+      createHash('sha256').update(encodeEmbeddingBlob(computeLocalEmbedding(text, dim))).digest('hex');
+    expect(digest(128)).toBe('3224cbab7a5b5424b8327a176d10575b88bf7ef204898c9816e2c1176b4d80c1');
+    expect(digest(257)).toBe('31893fce637092a9318a9d8924a4b6bb19e049846b0500534bfb7292a9a9b6f8');
   });
 
   it('computes deterministic L2-normalized embeddings and round-trips BLOB encoding', () => {

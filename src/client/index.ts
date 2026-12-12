@@ -134,9 +134,16 @@ function resolveConnectionHeaders(conn: HostConnectionLike | undefined): Record<
 
 function createHostFetchApi(ctx: HostContextLike | undefined) {
   return (path: string, init?: RequestInit): Promise<Response> => {
+    // DSH resolves document-relative routes against the current host (including subpaths).
+    const route = path.startsWith('/api/dsh-memory/') ? path.slice(1) : path;
+    const transport = (globalThis as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } })
+      .__DSH_TRANSPORT__;
+    if (typeof transport?.fetch === 'function') {
+      return transport.fetch(route, init ?? {});
+    }
     const conn = getService<HostConnectionLike>(ctx, 'connection');
     const baseUrl = resolveConnectionBaseUrl(conn);
-    const resolvedUrl = baseUrl && path.startsWith('/') ? `${baseUrl}${path}` : path;
+    const resolvedUrl = baseUrl && path.startsWith('/') ? `${baseUrl}${path}` : route;
 
     const authHeaders = resolveConnectionHeaders(conn);
     const mergedHeaders = new Headers(authHeaders);

@@ -3,6 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
+import { DEFAULTS } from '../../src/config.js';
 import { openDb } from '../../src/core/db.js';
 import type { Db } from '../../src/types.js';
 import {
@@ -24,12 +26,83 @@ describe('History Backfill (backfill.ts)', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     try {
       db.close();
     } catch {}
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}
+  });
+
+  it('reads DSH SQLite views from DSH_HOME, skipping inherited, excluded and private events', () => {
+    vi.stubEnv('DSH_HOME', tmpDir);
+    const dir = path.join(tmpDir, 'sessions', '.segments');
+    fs.mkdirSync(dir, { recursive: true });
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+    const source = new DatabaseSync(path.join(dir, 'sessions.sqlite'));
+    try {
+      source.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE events(session_id, seq, type, time, codec, data);
+        CREATE VIEW session_events AS SELECT * FROM events;
+        CREATE VIEW session_summary AS
+          SELECT session_id, '/' || session_id AS cwd, 1 AS inherited_count,
+                 max(seq)+1 AS event_count, max(time) AS last_event_time FROM events GROUP BY session_id;
+      `);
+      const add = source.prepare('INSERT INTO events VALUES (?,?,?,100,?,?)');
+      const msg = (text: string) => JSON.stringify({ source: { kind: 'user' }, text });
+      add.run('child', 0, 'user/message', 0, msg('inherited'));
+      add.run('child', 1, 'user/message', 1, zlib.zstdCompressSync(Buffer.from(msg('local'))));
+      add.run('child', 2, 'tool/call', 0, '{"name":"memory_note","callId":"echo"}');
+      add.run('child', 3, 'tool/result', 0, '{"message":{"toolCallId":"echo"}}');
+      add.run('child', 4, 'user/message', 0, msg('sk-' + 'a'.repeat(48)));
+      add.run('private', 1, 'user/message', 0, msg('private'));
+      add.run('cold', 1, 'user/message', 254, Buffer.alloc(0));
+      const cfg = { ...DEFAULTS, excludeWorkspaces: ['/private'] };
+      expect(runBackfill(db, { cfg, dryRun: true })).toMatchObject({
+        writableEvents: 1, filteredEvents: 2, privacyRejected: 1, newEventsAdded: 0,
+      });
+      expect(runBackfill(db, { cfg }).newEventsAdded).toBe(1);
+      expect(db.all('SELECT session_id, seq, text FROM raw_events')).toEqual([
+        { session_id: 'child', seq: 1, text: 'local' },
+      ]);
+      expect(runBackfill(db, { cfg }).processedFiles).toBe(0);
+      source.prepare("UPDATE events SET codec=0, data=? WHERE session_id='cold'").run(msg('thawed'));
+      add.run('child', 5, 'assistant/message', 0, '{"content":[{"type":"text","text":"later"}]}');
+      expect(runBackfill(db, { cfg }).newEventsAdded).toBe(2);
+      expect(runBackfill(db, { cfg, force: true }).newEventsAdded).toBe(0);
+    } finally {
+      source.close();
+    }
+  });
+
+  it('does not import a parent prompt from a fork projection without a primary log', () => {
+    const record = {
+      sessionId: 'fork-cache',
+      identity: { formatVersion: 4, cwd: testCwd, isSeeded: true },
+      rows: { turnOutline: { val: { turns: [{ turn: 1, prompt: 'parent workspace prompt' }] } } },
+    };
+    const file = path.join(tmpDir, 'session_fork-cache.json');
+    fs.writeFileSync(file, JSON.stringify({ record }));
+    expect(readSessionFile(file)).toBeNull();
+    record.identity.isSeeded = false;
+    fs.writeFileSync(file, JSON.stringify({ record }));
+    expect(readSessionFile(file)?.rawLines).toHaveLength(1);
+  });
+
+  it('only imports the JSONL suffix after the last inherited end-seed marker', () => {
+    const file = path.join(tmpDir, 'child.v4.jsonl');
+    const header = { version: 4, isSeeded: true, id: 'fork', cwd: testCwd };
+    const marker = { type: 'session/end-seed', data: { inherited: true } };
+    const msg = (seq: number) => ({ type: 'user/message', seq, data: { text: `line${seq}` } });
+    const write = (rows: object[]) =>
+      fs.writeFileSync(file, [header, ...rows].map(row => JSON.stringify(row)).join('\n') + '\n');
+    write([msg(0)]);
+    expect(runBackfill(db, { sessionsDir: tmpDir }).newEventsAdded).toBe(0);
+    write([msg(0), { ...marker, seq: 1 }, msg(2), { ...marker, seq: 3 }, msg(4)]);
+    expect(runBackfill(db, { sessionsDir: tmpDir }).newEventsAdded).toBe(1);
+    expect(db.all('SELECT seq FROM raw_events')).toEqual([{ seq: 4 }]);
   });
 
   describe('Zstd Frame Scanning (scanZstdFrames)', () => {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveDshHome } from '../../scripts/dsh-home.mjs';
 import type { PluginConfig } from '../config.js';
 import {
   assertSafeOutboundEndpoint,
@@ -654,7 +655,7 @@ export function resolveDshHostLlmFallback(
   }
 
   // Tier 2: DSH home disk config (.env + cordis.patch.yml; NEVER reads .credentials.yaml)
-  const dshHome = (options?.dshHome || procEnv.DSH_HOME || path.join(os.homedir(), '.dsh')).trim();
+  const dshHome = resolveDshHome(options?.dshHome, procEnv);
   const diskEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(procEnv)) {
     if (typeof v === 'string' && v.trim()) diskEnv[k] = v;

@@ -212,7 +212,8 @@ describe('M2-T3 End-to-End Acceptance Integration', () => {
       // 1. Dispose arrives while awaiting sessionProjections.register
       const dbPath1 = path.join(tmpDir, 'mid-dispose.db');
       const listeners1: Record<string, Array<(arg?: any) => any>> = {};
-      const visDispose1 = vi.fn();
+      let finishDispose!: () => void;
+      const visDispose1 = vi.fn(() => new Promise<void>((resolve) => { finishDispose = resolve; }));
       const toolRegister1 = vi.fn(() => () => {});
       let resolveRegister!: (disp: () => void) => void;
       const applyPromise1 = apply(
@@ -233,10 +234,14 @@ describe('M2-T3 End-to-End Acceptance Integration', () => {
       await new Promise((r) => setTimeout(r, 10));
       expect(listeners1['dispose']).toHaveLength(1);
       const disposeDone1 = listeners1['dispose'][0]();
+      const applied = vi.fn();
+      const completion = applyPromise1.then(applied);
       resolveRegister(visDispose1);
-      await applyPromise1;
-      await disposeDone1;
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(visDispose1).toHaveBeenCalledOnce();
+      expect(applied).not.toHaveBeenCalled();
+      finishDispose();
+      await Promise.all([completion, disposeDone1]);
       expect(toolRegister1).not.toHaveBeenCalled();
 
       // 2. Partial tool registration failure triggers full cleanup and deletes nothing lingering

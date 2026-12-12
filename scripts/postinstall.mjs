@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveDshHome } from './dsh-home.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,7 +30,7 @@ function logWarn(...msg) {
   if (!quiet) console.warn(...msg);
 }
 
-const defaultDataDir = path.join(os.homedir(), '.dsh', 'storages', 'dsh-memory');
+const defaultDataDir = path.join(resolveDshHome(), 'storages', 'dsh-memory');
 const dbPath =
   process.env.DSH_MEMORY_DB_PATH ||
   path.join(process.env.DSH_MEMORY_DATA_DIR || defaultDataDir, 'memory.db');
